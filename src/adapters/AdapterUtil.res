@@ -3,11 +3,14 @@
 open NodeFs
 
 @val external promiseAll: array<promise<'a>> => promise<array<'a>> = "Promise.all"
+@send external sortInPlace: (array<'a>, ('a, 'a) => int) => array<'a> = "sort"
 
 // Keep file reads bounded: a large history can otherwise load thousands of
 // multi-megabyte session files into memory at once.
-let mapBounded = (items, read) =>
-  AsyncPool.map(~shouldContinue=() => !ScanControl.cancelled(), items, read)
+let mapBounded = (items, read) => {
+  let signal = ScanControl.getSignal()
+  AsyncPool.map(~shouldContinue=() => !ScanControl.aborted(signal), items, read)
+}
 
 let all = async promises => await promiseAll(promises)
 
@@ -43,17 +46,62 @@ let walkFiles = async (root, predicate) => {
   }
 }
 
+let streamBatchSize = 16
+
+// Order discovered files newest-first by mtime so progressive streaming populates
+// the top of the list first. Files that fail to stat are kept at the end with
+// `None` so downstream collectors still account for and warn about them.
+let sortFilesNewestFirst = async files => {
+  let stated = await mapBounded(files, async path => {
+    try {
+      (path, Some(await stat(path)))
+    } catch {
+    | _ => (path, None)
+    }
+  })
+  stated->sortInPlace(((_, left), (_, right)) => {
+    let leftMs = left->Option.mapOr(0.0, info => info->mtimeMs)
+    let rightMs = right->Option.mapOr(0.0, info => info->mtimeMs)
+    if rightMs > leftMs {
+      1
+    } else if rightMs < leftMs {
+      -1
+    } else {
+      0
+    }
+  })
+}
+
 // All per-file/index collectors use this boundary so a single bad input
 // cannot discard the rest of that tool's sessions.
-let collectSome = async (~label, items, read) => {
+let collectSome = async (~label, ~onSessions=_ => (), items, read) => {
   let skipped = ref(0)
+  let pendingBatch = []
+  let flush = () => {
+    if pendingBatch->Array.length > 0 {
+      onSessions(pendingBatch->Array.copy)
+      let _ = pendingBatch->Array.splice(~start=0, ~remove=pendingBatch->Array.length, ~insert=[])
+    }
+  }
   let sessions = await mapBounded(items, async item => {
-    try {await read(item)} catch {
+    try {
+      let result = await read(item)
+      switch result {
+      | Some(session) =>
+        pendingBatch->Array.push(session)
+        if pendingBatch->Array.length >= streamBatchSize {
+          flush()
+        }
+      | None => ()
+      }
+      result
+    } catch {
     | _ =>
       skipped.contents = skipped.contents + 1
       None
     }
   })
+  flush()
   if skipped.contents > 0 {
     Diagnostics.warn(
       "Warning: skipped " ++ Int.toString(skipped.contents) ++ " unreadable " ++ label ++ " files",
@@ -62,12 +110,21 @@ let collectSome = async (~label, items, read) => {
   sessions->Array.filterMap(session => session)
 }
 
-let collectCachedSessions = async (~root, ~matches, ~namespace, ~parse, cache) => {
+let collectCachedSessions = async (
+  ~root,
+  ~matches,
+  ~namespace,
+  ~parse,
+  ~onSessions=_ => (),
+  cache,
+) => {
   let files = await walkFiles(root, matches)
-  await collectSome(~label=namespace, files, async path => Some(
+  let ordered = await sortFilesNewestFirst(files)
+  await collectSome(~label=namespace, ~onSessions, ordered, async ((path, statInfo)) => Some(
     await Cache.cachedValue(
       cache,
       ~namespace,
+      ~statInfo?,
       path,
       ~encode=Session.encode,
       ~decode=Session.decode,

@@ -15,6 +15,8 @@ type key =
   | Down
   | PageUp
   | PageDown
+  | Home
+  | End
   | Wheel(int)
   | Enter
   | Execute
@@ -54,6 +56,10 @@ type pickerState = {
   mutable query: string,
   mutable selected: int,
   mutable offset: int,
+  // False while the user has not navigated away from the top of the list;
+  // streaming batches keep the newest conversation selected at row 0 until
+  // the user explicitly moves into the list.
+  mutable selectionPinned: bool,
   mutable notice: string,
   mutable showExactTime: bool,
   mutable expanded: bool,
@@ -422,6 +428,10 @@ let keyOfEvent = (str, event: keyEvent) => {
     PageDown
   } else if name == "pageup" {
     PageUp
+  } else if name == "home" {
+    Home
+  } else if name == "end" {
+    End
   } else if name == "backspace" {
     Backspace
   } else if ctrl && name == "u" {
@@ -454,6 +464,7 @@ let update = (state: pickerState, key, ~visible: array<Session.t>, ~rowsHeight) 
   let resetToTop = () => {
     state.selected = 0
     state.offset = 0
+    state.selectionPinned = false
   }
 
   switch key {
@@ -471,24 +482,37 @@ let update = (state: pickerState, key, ~visible: array<Session.t>, ~rowsHeight) 
   | Down =>
     state.selected = intMin(state.selected + 1, lastIndex)
     scroll()
+    state.selectionPinned = state.selected > 0
     Continue
   | Up =>
     state.selected = intMax(0, state.selected - 1)
     scroll()
+    state.selectionPinned = state.selected > 0
     Continue
   | PageDown =>
     let step = intMax(1, rowsHeight - 1)
     state.selected = intMin(state.selected + step, lastIndex)
     scroll()
+    state.selectionPinned = state.selected > 0
     Continue
   | PageUp =>
     let step = intMax(1, rowsHeight - 1)
     state.selected = intMax(0, state.selected - step)
     scroll()
+    state.selectionPinned = state.selected > 0
+    Continue
+  | Home =>
+    resetToTop()
+    Continue
+  | End =>
+    state.selected = lastIndex
+    scroll()
+    state.selectionPinned = state.selected > 0
     Continue
   | Wheel(delta) =>
     state.selected = intMin(intMax(0, state.selected + delta), lastIndex)
     scroll()
+    state.selectionPinned = state.selected > 0
     Continue
   | Backspace =>
     let parts = Display.graphemes(state.query)
@@ -761,16 +785,24 @@ let wheelDelta = report => {
   }
 }
 
-// Keep the highlighted conversation stable as newer groups reorder the list.
+// Stay at the most recent conversation at the top while unpinned; once the user
+// navigates into the list, keep that highlighted conversation stable as more
+// batches arrive and reorder the list.
 let receiveSessions = (state: pickerState, sessions, ~visible) => {
-  let selected = visible->Array.get(state.selected)->Option.map(SessionList.key)
+  let selected = if state.selectionPinned {
+    visible->Array.get(state.selected)->Option.map(SessionList.key)
+  } else {
+    None
+  }
   state.sessions = SessionList.mergeAndSort(Array.concat(state.sessions, sessions))
   state.tools = distinctTools(state.sessions)
   switch selected {
   | Some(key) =>
     let index = filteredFor(state)->Array.findIndex(session => SessionList.key(session) == key)
     state.selected = intMax(0, index)
-  | None => ()
+  | None =>
+    state.selected = 0
+    state.offset = 0
   }
 }
 
@@ -789,6 +821,7 @@ let runPicker = async (~version, ~output=stdout, ~loadSessions) => {
     query: "",
     selected: 0,
     offset: 0,
+    selectionPinned: false,
     notice: "Loading sessions…",
     showExactTime: false,
     expanded: false,

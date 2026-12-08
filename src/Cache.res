@@ -364,8 +364,11 @@ let saveCache = async cache => {
   }
 }
 
-let cachedValue = async (cache: t, ~namespace, path, ~encode, ~decode, load) => {
-  let info = await stat(path)
+let cachedValue = async (cache: t, ~namespace, ~statInfo=?, path, ~encode, ~decode, load) => {
+  let info = switch statInfo {
+  | Some(info) => info
+  | None => await stat(path)
+  }
   let key = namespace ++ "\x00" ++ path
 
   let refresh = async () => {

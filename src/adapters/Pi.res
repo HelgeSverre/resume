@@ -53,7 +53,7 @@ let parsePiFile = async path => {
   }
 }
 
-let collectPi = async (home, cache) => {
+let collectPi = async (~onSessions=_ => (), home, cache) => {
   await AdapterUtil.collectCachedSessions(
     ~root=sessionRoot(
       ~home,
@@ -63,6 +63,7 @@ let collectPi = async (home, cache) => {
     ~matches=path => path->String.endsWith(".jsonl"),
     ~namespace="pi-session-v3",
     ~parse=parsePiFile,
+    ~onSessions,
     cache,
   )
 }

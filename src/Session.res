@@ -24,6 +24,7 @@ type t = {
   cwd: option<string>,
   path: string,
   preview: string,
+  resumeArgs?: array<string>,
 }
 
 @send external replaceAll: (string, string, string) => string = "replaceAll"
@@ -97,22 +98,23 @@ let shellQuote = value => {
 type launchSpec = {executable: string, args: array<string>, cwd: option<string>}
 
 let launchSpec = (session: t): launchSpec => {
+  let extraArgs = session.resumeArgs->Option.getOr([])
   let (executable, args) = switch session.tool {
-  | Claude => ("claude", ["--resume", session.id])
-  | Codex => ("codex", ["resume", session.id])
-  | Junie => ("junie", ["--resume", "--session-id", session.id])
-  | Pi => ("pi", ["--session", session.id])
-  | Amp => ("amp", ["threads", "continue", session.id])
-  | OpenCode => ("opencode", ["--session", session.id])
-  | Kimi => ("kimi", ["--session", session.id])
-  | Copilot => ("copilot", ["--resume", session.id])
-  | Antigravity => ("agy", ["--conversation", session.id])
-  | Gemini => ("gemini", ["--session-file", session.path])
-  | Vibe => ("vibe", ["--resume", session.id])
-  | Kilo => ("kilo", ["--session", session.id])
-  | Hermes => ("hermes", ["--resume", session.id])
-  | Pool => ("pool", ["--resume", session.id])
-  | Devin => ("devin", ["--resume", session.id])
+  | Claude => ("claude", Array.concat(["--resume", session.id], extraArgs))
+  | Codex => ("codex", Array.concat(Array.concat(["resume"], extraArgs), [session.id]))
+  | Junie => ("junie", Array.concat(["--resume", "--session-id", session.id], extraArgs))
+  | Pi => ("pi", Array.concat(["--session", session.id], extraArgs))
+  | Amp => ("amp", Array.concat(["threads", "continue", session.id], extraArgs))
+  | OpenCode => ("opencode", Array.concat(["--session", session.id], extraArgs))
+  | Kimi => ("kimi", Array.concat(["--session", session.id], extraArgs))
+  | Copilot => ("copilot", Array.concat(["--resume", session.id], extraArgs))
+  | Antigravity => ("agy", Array.concat(["--conversation", session.id], extraArgs))
+  | Gemini => ("gemini", Array.concat(["--session-file", session.path], extraArgs))
+  | Vibe => ("vibe", Array.concat(["--resume", session.id], extraArgs))
+  | Kilo => ("kilo", Array.concat(["--session", session.id], extraArgs))
+  | Hermes => ("hermes", Array.concat(["--resume", session.id], extraArgs))
+  | Pool => ("pool", Array.concat(["--resume", session.id], extraArgs))
+  | Devin => ("devin", Array.concat(["--resume", session.id], extraArgs))
   }
   {executable, args, cwd: session.cwd}
 }
@@ -205,36 +207,64 @@ let toolDecoder = D.string->D.flatMap(name =>
   }
 )
 
-let encode = (session: t): JSON.t =>
-  JSON.Encode.object(
-    Dict.fromArray([
-      ("id", JSON.Encode.string(session.id)),
-      ("tool", encodeTool(session.tool)),
-      ("title", JSON.Encode.string(session.title)),
-      ("messageCount", JSON.Encode.float(Int.toFloat(session.messageCount))),
-      ("updatedAtMs", JSON.Encode.float(session.updatedAtMs)),
-      (
-        "cwd",
-        switch session.cwd {
-        | Some(cwd) => JSON.Encode.string(cwd)
-        | None => JSON.Encode.null
-        },
-      ),
-      ("path", JSON.Encode.string(session.path)),
-      ("preview", JSON.Encode.string(session.preview)),
-    ]),
-  )
+let encode = (session: t): JSON.t => {
+  let fields = [
+    ("id", JSON.Encode.string(session.id)),
+    ("tool", encodeTool(session.tool)),
+    ("title", JSON.Encode.string(session.title)),
+    ("messageCount", JSON.Encode.float(Int.toFloat(session.messageCount))),
+    ("updatedAtMs", JSON.Encode.float(session.updatedAtMs)),
+    (
+      "cwd",
+      switch session.cwd {
+      | Some(cwd) => JSON.Encode.string(cwd)
+      | None => JSON.Encode.null
+      },
+    ),
+    ("path", JSON.Encode.string(session.path)),
+    ("preview", JSON.Encode.string(session.preview)),
+  ]
+  switch session.resumeArgs {
+  | Some(args) if args->Array.length > 0 =>
+    fields->Array.push(("resumeArgs", JSON.Encode.array(args->Array.map(JSON.Encode.string))))
+  | _ => ()
+  }
+  JSON.Encode.object(Dict.fromArray(fields))
+}
 
 let decoder = D.object(field => {
-  id: field.required("id", D.string),
-  tool: field.required("tool", toolDecoder),
-  title: field.optional("title", D.string)->Option.getOr(""),
-  messageCount: field.optional("messageCount", D.float)->Option.mapOr(0, Float.toInt),
-  updatedAtMs: field.optional("updatedAtMs", D.float)->Option.getOr(0.0),
+  let id = field.required("id", D.string)
+  let tool = field.required("tool", toolDecoder)
+  let title = field.optional("title", D.string)->Option.getOr("")
+  let messageCount = field.optional("messageCount", D.float)->Option.mapOr(0, Float.toInt)
+  let updatedAtMs = field.optional("updatedAtMs", D.float)->Option.getOr(0.0)
   // `option` so an explicit `cwd: null` decodes to None (optional alone rejects null).
-  cwd: field.optional("cwd", D.option(D.string))->Option.getOr(None),
-  path: field.optional("path", D.string)->Option.getOr(""),
-  preview: field.optional("preview", D.string)->Option.getOr(""),
+  let cwd = field.optional("cwd", D.option(D.string))->Option.getOr(None)
+  let path = field.optional("path", D.string)->Option.getOr("")
+  let preview = field.optional("preview", D.string)->Option.getOr("")
+  switch field.optional("resumeArgs", D.option(D.array(D.string)))->Option.getOr(None) {
+  | Some(resumeArgs) if resumeArgs->Array.length > 0 => {
+      id,
+      tool,
+      title,
+      messageCount,
+      updatedAtMs,
+      cwd,
+      path,
+      preview,
+      resumeArgs,
+    }
+  | _ => {
+      id,
+      tool,
+      title,
+      messageCount,
+      updatedAtMs,
+      cwd,
+      path,
+      preview,
+    }
+  }
 })
 
 let decode = (json: JSON.t): option<t> => JsonUtil.decode(json, decoder)

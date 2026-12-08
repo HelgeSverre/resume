@@ -26,6 +26,35 @@ test("builds a cwd-restoring command for Claude sessions", () => {
   equal(command, "cd /example/project && claude --resume abc-123")
 })
 
+test("includes session resumeArgs in copyCommand and launchSpec", () => {
+  let claudeDanger = {
+    ...baseSession,
+    resumeArgs: ["--dangerously-skip-permissions"],
+  }
+  equal(
+    Session.copyCommand(claudeDanger),
+    "cd /example/project && claude --resume abc-123 --dangerously-skip-permissions",
+  )
+  deepEqual(
+    Session.launchSpec(claudeDanger).args,
+    ["--resume", "abc-123", "--dangerously-skip-permissions"],
+  )
+
+  let codexDanger = {
+    ...baseSession,
+    tool: Codex,
+    resumeArgs: ["--sandbox", "danger-full-access", "--ask-for-approval", "never"],
+  }
+  equal(
+    Session.copyCommand(codexDanger),
+    "cd /example/project && codex resume --sandbox danger-full-access --ask-for-approval never abc-123",
+  )
+  deepEqual(
+    Session.launchSpec(codexDanger).args,
+    ["resume", "--sandbox", "danger-full-access", "--ask-for-approval", "never", "abc-123"],
+  )
+})
+
 test("shell-quotes cwd paths containing single quotes", () => {
   let session = {...baseSession, cwd: Some("/tmp/that's fine")}
   equal(Session.copyCommand(session), "cd '/tmp/that'\\''s fine' && claude --resume abc-123")
@@ -130,6 +159,11 @@ test("encodes the tool as its lowercase cli name", () => {
 
 test("round-trips a session through encode/decode", () => {
   deepEqual(Session.decode(Session.encode(baseSession)), Some(baseSession))
+})
+
+test("round-trips a session with resumeArgs", () => {
+  let session = {...baseSession, resumeArgs: ["--dangerously-skip-permissions"]}
+  deepEqual(Session.decode(Session.encode(session)), Some(session))
 })
 
 test("round-trips a session with no cwd", () => {

@@ -6,12 +6,19 @@ let map = async (~shouldContinue=() => true, items: array<'a>, fn: 'a => promise
 > => {
   let results: array<option<'b>> = Array.make(~length=items->Array.length, None)
   let next = ref(0)
+  let failure = ref(None)
   let worker = async () => {
-    while next.contents < items->Array.length && shouldContinue() {
+    while next.contents < items->Array.length && failure.contents == None && shouldContinue() {
       let index = next.contents
       next.contents = index + 1
       switch items->Array.get(index) {
-      | Some(item) => results[index] = Some(await fn(item))
+      | Some(item) =>
+        try {results[index] = Some(await fn(item))} catch {
+        | error =>
+          if failure.contents == None {
+            failure.contents = Some(error)
+          }
+        }
       | None => ()
       }
     }
@@ -19,5 +26,8 @@ let map = async (~shouldContinue=() => true, items: array<'a>, fn: 'a => promise
   let _ = await promiseAll(
     Array.make(~length=min(8, items->Array.length), ())->Array.map(_ => worker()),
   )
-  results->Array.filterMap(value => value)
+  switch failure.contents {
+  | Some(error) => throw(error)
+  | None => results->Array.filterMap(value => value)
+  }
 }

@@ -5,6 +5,7 @@ type parsed = {
   cwd: option<string>,
   path: string,
   preview: string,
+  resumeArgs: option<array<string>>,
 }
 
 type indexEntry = {
@@ -12,15 +13,22 @@ type indexEntry = {
   updatedAtMs: float,
 }
 
-let encodeParsed = (p: parsed): JSON.t =>
-  JsonUtil.object([
+let encodeParsed = (p: parsed): JSON.t => {
+  let fields = [
     ("id", JsonUtil.string(p.id)),
     ("messageCount", JsonUtil.int(p.messageCount)),
     ("updatedAtMs", JsonUtil.float(p.updatedAtMs)),
     ("cwd", JsonUtil.nullableString(p.cwd)),
     ("path", JsonUtil.string(p.path)),
     ("preview", JsonUtil.string(p.preview)),
-  ])
+  ]
+  switch p.resumeArgs {
+  | Some(args) if args->Array.length > 0 =>
+    fields->Array.push(("resumeArgs", JSON.Encode.array(args->Array.map(JSON.Encode.string))))
+  | _ => ()
+  }
+  JsonUtil.object(fields)
+}
 
 module D = JsonCombinators.Json.Decode
 
@@ -31,6 +39,10 @@ let parsedDecoder = D.object(field => {
   cwd: field.optional("cwd", D.option(D.string))->Option.getOr(None),
   path: field.optional("path", D.string)->Option.getOr(""),
   preview: field.optional("preview", D.string)->Option.getOr(""),
+  resumeArgs: switch field.optional("resumeArgs", D.option(D.array(D.string)))->Option.getOr(None) {
+  | Some(args) if args->Array.length > 0 => Some(args)
+  | _ => None
+  },
 })
 
 let decodeParsed = json => JsonUtil.decode(json, parsedDecoder)
@@ -38,12 +50,31 @@ let decodeParsed = json => JsonUtil.decode(json, parsedDecoder)
 let rolloutId = path =>
   NodePath.basename(path, ".jsonl")->String.replaceRegExp(/^.*-([0-9a-f]{8}-[0-9a-f-]{27})$/i, "$1")
 
+let resumeArgsForPolicies = (~sandboxPolicy, ~approvalPolicy) => {
+  let args = []
+  switch sandboxPolicy {
+  | Some(("danger-full-access" | "read-only") as mode) =>
+    args->Array.push("--sandbox")
+    args->Array.push(mode)
+  | _ => ()
+  }
+  switch approvalPolicy {
+  | Some("never") =>
+    args->Array.push("--ask-for-approval")
+    args->Array.push("never")
+  | _ => ()
+  }
+  args->Array.length > 0 ? Some(args) : None
+}
+
 let parseCodexFile = async path => {
   let id = ref(None)
   let cwd = ref(None)
   let messageCount = ref(0)
   let updatedAtMs = ref(0.0)
   let preview = ref("")
+  let approvalPolicy = ref(None)
+  let sandboxPolicy = ref(None)
 
   await JsonLines.forEach(path, json => {
     let timestamp = JsonUtil.msAt(json, ["timestamp"])
@@ -59,6 +90,18 @@ let parseCodexFile = async path => {
       // original directory; turn_context describes the current turn instead.
       switch JsonUtil.stringAt(json, ["payload", "cwd"])->Option.flatMap(JsonUtil.nonEmpty) {
       | Some(current) => cwd.contents = Some(current)
+      | None => ()
+      }
+      switch JsonUtil.stringAt(json, ["payload", "approval_policy"])->Option.flatMap(
+        JsonUtil.nonEmpty,
+      ) {
+      | Some(policy) => approvalPolicy.contents = Some(policy)
+      | None => ()
+      }
+      switch JsonUtil.stringAt(json, ["payload", "sandbox_policy", "type"])
+      ->Option.orElse(JsonUtil.stringAt(json, ["payload", "sandbox_policy"]))
+      ->Option.flatMap(JsonUtil.nonEmpty) {
+      | Some(policy) => sandboxPolicy.contents = Some(policy)
       | None => ()
       }
     | Some("response_item") =>
@@ -79,10 +122,14 @@ let parseCodexFile = async path => {
     cwd: cwd.contents,
     path,
     preview: preview.contents,
+    resumeArgs: resumeArgsForPolicies(
+      ~sandboxPolicy=sandboxPolicy.contents,
+      ~approvalPolicy=approvalPolicy.contents,
+    ),
   }
 }
 
-let collectCodex = async (home, cache) => {
+let collectCodex = async (~onSessions=_ => (), home, cache) => {
   let codexDir = NodePath.join(home, ".codex")
   let indexPath = NodePath.join(codexDir, "session_index.jsonl")
   let index = Dict.make()
@@ -112,15 +159,24 @@ let collectCodex = async (home, cache) => {
       path->String.endsWith(".jsonl")
     ),
   )
+  let orderedFiles = await AdapterUtil.sortFilesNewestFirst(sessionFiles)
 
   let byId: Dict.t<Session.t> = Dict.make()
   let parsedTimes: Dict.t<float> = Dict.make()
+  let pendingBatch = []
+  let flush = () => {
+    if pendingBatch->Array.length > 0 {
+      onSessions(pendingBatch->Array.copy)
+      let _ = pendingBatch->Array.splice(~start=0, ~remove=pendingBatch->Array.length, ~insert=[])
+    }
+  }
 
-  let _ = await AdapterUtil.mapBounded(sessionFiles, async path => {
+  let _ = await AdapterUtil.mapBounded(orderedFiles, async ((path, statInfo)) => {
     try {
       let parsed = await Cache.cachedValue(
         cache,
-        ~namespace="codex-file-v3",
+        ~namespace="codex-file-v4",
+        ~statInfo?,
         path,
         ~encode=encodeParsed,
         ~decode=decodeParsed,
@@ -138,15 +194,28 @@ let collectCodex = async (home, cache) => {
       | None => parsed.updatedAtMs
       }
 
-      let candidate = {
-        Session.id: parsed.id,
-        tool: Codex,
-        title,
-        messageCount: parsed.messageCount,
-        updatedAtMs,
-        cwd: parsed.cwd,
-        path: parsed.path,
-        preview: parsed.preview,
+      let candidate = switch parsed.resumeArgs {
+      | Some(resumeArgs) => {
+          Session.id: parsed.id,
+          tool: Codex,
+          title,
+          messageCount: parsed.messageCount,
+          updatedAtMs,
+          cwd: parsed.cwd,
+          path: parsed.path,
+          preview: parsed.preview,
+          resumeArgs,
+        }
+      | None => {
+          Session.id: parsed.id,
+          tool: Codex,
+          title,
+          messageCount: parsed.messageCount,
+          updatedAtMs,
+          cwd: parsed.cwd,
+          path: parsed.path,
+          preview: parsed.preview,
+        }
       }
       // Index timestamps apply to both copies; compare their own transcript
       // timestamps so an index rename cannot mask a newer active rollout.
@@ -155,6 +224,10 @@ let collectCodex = async (home, cache) => {
       | _ =>
         parsedTimes->Dict.set(parsed.id, parsed.updatedAtMs)
         byId->Dict.set(parsed.id, candidate)
+        pendingBatch->Array.push(candidate)
+        if pendingBatch->Array.length >= AdapterUtil.streamBatchSize {
+          flush()
+        }
       }
     } catch {
     | _ => Diagnostics.warn("Warning: skipped an unreadable Codex session")
@@ -166,21 +239,21 @@ let collectCodex = async (home, cache) => {
   ->Array.forEach(id => {
     if byId->Dict.get(id) == None {
       let entry = index->Dict.get(id)->Option.getOr({title: id, updatedAtMs: 0.0})
-      byId->Dict.set(
-        id,
-        {
-          Session.id,
-          tool: Codex,
-          title: entry.title,
-          messageCount: 0,
-          updatedAtMs: entry.updatedAtMs,
-          cwd: None,
-          path: indexPath,
-          preview: "",
-        },
-      )
+      let session = {
+        Session.id,
+        tool: Codex,
+        title: entry.title,
+        messageCount: 0,
+        updatedAtMs: entry.updatedAtMs,
+        cwd: None,
+        path: indexPath,
+        preview: "",
+      }
+      byId->Dict.set(id, session)
+      pendingBatch->Array.push(session)
     }
   })
+  flush()
 
   byId->Dict.valuesToArray
 }

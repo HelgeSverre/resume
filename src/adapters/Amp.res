@@ -69,16 +69,21 @@ let parseAmpFile = async path => {
   }
 }
 
-let collectAmp = async (home, cache) => {
+let collectAmp = async (~onSessions=_ => (), home, cache) => {
   let files = await AdapterUtil.walkFiles(
     NodePath.joinMany([home, ".local", "share", "amp", "threads"]),
     path => NodePath.basename(path, "")->String.startsWith("T-") && path->String.endsWith(".json"),
   )
+  let ordered = await AdapterUtil.sortFilesNewestFirst(files)
 
-  let sessions = await AdapterUtil.collectSome(~label="Amp thread", files, async path => {
+  let sessions = await AdapterUtil.collectSome(~label="Amp thread", ~onSessions, ordered, async ((
+    path,
+    statInfo,
+  )) => {
     await Cache.cachedValue(
       cache,
       ~namespace="amp-thread-v3",
+      ~statInfo?,
       path,
       ~encode=Session.encodeOption,
       ~decode=Session.decodeOption,

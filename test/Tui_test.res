@@ -90,6 +90,7 @@ let mkState = sessions => {
   query: "",
   selected: 0,
   offset: 0,
+  selectionPinned: false,
   notice: "",
   showExactTime: false,
   expanded: false,
@@ -116,6 +117,33 @@ test("keyOfEvent maps ctrl+a to CycleAgent", () => {
   equal(Tui.keyOfEvent("", {ctrl: true, name: "a"}), Tui.CycleAgent)
   // a bare 'a' is still searchable text
   deepEqual(Tui.keyOfEvent("a", {}), Tui.Insert("a"))
+})
+
+test("keyOfEvent maps home and end to Home and End", () => {
+  equal(Tui.keyOfEvent("", {name: "home", sequence: "\x1b[H"}), Tui.Home)
+  equal(Tui.keyOfEvent("", {name: "end", sequence: "\x1b[F"}), Tui.End)
+})
+
+test("update Home and End jump to the first and last available conversations", () => {
+  let visible = [claudeSession, codexSession, ampSession]
+  let state = mkState(visible)
+
+  let _ = Tui.update(state, Tui.End, ~visible, ~rowsHeight=2)
+  equal(state.selected, 2)
+  equal(state.offset, 1)
+  equal(state.selectionPinned, true)
+
+  let _ = Tui.update(state, Tui.Home, ~visible, ~rowsHeight=2)
+  equal(state.selected, 0)
+  equal(state.offset, 0)
+  equal(state.selectionPinned, false)
+
+  // Home/End stay in bounds on an empty list.
+  let emptyState = mkState([])
+  let _ = Tui.update(emptyState, Tui.End, ~visible=[], ~rowsHeight=2)
+  equal(emptyState.selected, 0)
+  equal(emptyState.offset, 0)
+  equal(emptyState.selectionPinned, false)
 })
 
 test("CycleAgent cycles all → each present agent → back to all", () => {

@@ -67,9 +67,12 @@ let release = () =>
   | None => readGate.active = readGate.active - 1
   }
 let withReadSlot = async task => {
+  let signal = ScanControl.getSignal()
   await acquire()
   try {
-    ScanControl.ensureActive()
+    if signal->ScanControl.aborted {
+      throw(ScanControl.abortError("Session scan cancelled", "AbortError"))
+    }
     let result = await task()
     release()
     result

@@ -11,6 +11,9 @@ external stopEvery: interval => unit = "clearInterval"
 
 @send external contains: (string, string) => bool = "includes"
 
+@module("node:fs/promises")
+external utimes: (string, float, float) => promise<unit> = "utimes"
+
 let json = JSON.parseOrThrow
 let ids = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
 let slots = [
@@ -126,11 +129,11 @@ test("the worker pool fills an idle slot without waiting for its first task", as
   equal(peak.contents, 8)
 })
 
-testSync("progressive loading preserves selection and updates available tools", _context => {
-  let selected = {
-    Session.id: "selected",
+testSync("progressive loading stays at the newest session until the user navigates", _context => {
+  let older = {
+    Session.id: "older",
     tool: Claude,
-    title: "Selected",
+    title: "Older",
     messageCount: 1,
     updatedAtMs: 10.0,
     cwd: None,
@@ -138,25 +141,91 @@ testSync("progressive loading preserves selection and updates available tools", 
     preview: "",
   }
   let state = {
-    Tui.sessions: [selected],
+    Tui.sessions: [older],
     version: "test",
     tools: [Claude],
     query: "",
     selected: 0,
     offset: 0,
+    selectionPinned: false,
     notice: "",
     showExactTime: false,
     expanded: false,
     agentFilter: None,
   }
-  let newer = {...selected, id: "newer", tool: Codex, updatedAtMs: 20.0}
-  Tui.receiveSessions(state, [newer], ~visible=[selected])
+  let newer = {...older, id: "newer", tool: Codex, updatedAtMs: 20.0}
+  Tui.receiveSessions(state, [newer], ~visible=[older])
+  equal(state.selected, 0)
+  equal(state.offset, 0)
+  equal(state.sessions->Array.get(state.selected)->Option.map(session => session.id), Some("newer"))
+  deepEqual(state.tools, [Claude, Codex])
+
+  // Once the user navigates down to a specific conversation, keep it highlighted
+  // when even newer sessions arrive.
+  let _ = Tui.update(state, Tui.Down, ~visible=state.sessions, ~rowsHeight=10)
   equal(state.selected, 1)
+  equal(state.selectionPinned, true)
+  let newest = {...older, id: "newest", tool: Amp, updatedAtMs: 30.0}
+  Tui.receiveSessions(state, [newest], ~visible=state.sessions)
+  equal(state.selected, 2)
+  equal(state.sessions->Array.get(state.selected)->Option.map(session => session.id), Some("older"))
+
+  // Pressing Home jumps back to the top and unpins selection for further streaming.
+  let _ = Tui.update(state, Tui.Home, ~visible=state.sessions, ~rowsHeight=10)
+  equal(state.selected, 0)
+  equal(state.selectionPinned, false)
+  let latest = {...older, id: "latest", tool: Pi, updatedAtMs: 40.0}
+  Tui.receiveSessions(state, [latest], ~visible=state.sessions)
+  equal(state.selected, 0)
   equal(
     state.sessions->Array.get(state.selected)->Option.map(session => session.id),
-    Some("selected"),
+    Some("latest"),
   )
-  deepEqual(state.tools, [Claude, Codex])
+})
+
+test("cached file collector streams newest files first in batches", async context => {
+  let home = await fixture(context, "resume-stream-order-")
+  let root = NodePath.join(home, "sessions")
+  await mkdir(root)
+
+  for index in 1 to 20 {
+    let name = index < 10 ? "0" ++ Int.toString(index) : Int.toString(index)
+    let file = NodePath.join(root, `session-${name}.jsonl`)
+    await writeFile(file, Int.toString(index))
+    let seconds = Float.fromInt(1_700_000_000 + index * 60)
+    await utimes(file, seconds, seconds)
+  }
+
+  let batches = []
+  let cache = await Cache.loadCache(home)
+  let sessions = await AdapterUtil.collectCachedSessions(
+    ~root,
+    ~matches=path => path->String.endsWith(".jsonl"),
+    ~namespace="stream-order-test",
+    ~onSessions=batch => batches->Array.push(batch),
+    ~parse=async path => {
+      let id = NodePath.basename(path, ".jsonl")
+      let mtime = await AdapterUtil.fileMtimeMs(path)
+      {
+        Session.id,
+        tool: Claude,
+        title: id,
+        messageCount: 1,
+        updatedAtMs: mtime,
+        cwd: None,
+        path,
+        preview: "",
+      }
+    },
+    cache,
+  )
+
+  equal(sessions->Array.length, 20)
+  ok(batches->Array.length >= 2)
+  let firstBatch = batches->Array.get(0)->Option.getOr([])
+  equal(firstBatch->Array.length, AdapterUtil.streamBatchSize)
+  ok(firstBatch->Array.some(session => session.id == "session-20"))
+  equal(firstBatch->Array.some(session => session.id == "session-01"), false)
 })
 
 let checkOpenCode = (~label, ~withV1, ~withV2) =>

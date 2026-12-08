@@ -7,6 +7,7 @@ let picker = query => {
   query,
   selected: 0,
   offset: 0,
+  selectionPinned: false,
   notice: "",
   showExactTime: false,
   expanded: false,

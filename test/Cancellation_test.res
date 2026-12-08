@@ -48,3 +48,42 @@ test("cancelling while the cache lock is held does not wait for retries", async 
   ok(elapsed < 500.)
   equal(await NodeFs.exists(cache.path), false)
 })
+
+test("queued reads remain cancelled after a fresh scan starts", async _ => {
+  ScanControl.start()
+  // Occupy all slots without filesystem timing dependencies.
+  for _ in 1 to 8 {
+    await NodeFs.acquire()
+  }
+  let ran = ref(false)
+  let pending = NodeFs.withReadSlot(async () => {ran.contents = true})
+  ScanControl.cancel()
+  ScanControl.start()
+  for _ in 1 to 8 {
+    NodeFs.release()
+  }
+  let rejected = ref(false)
+  try {await pending} catch {
+  | _ => rejected.contents = true
+  }
+  ok(rejected.contents)
+  equal(ran.contents, false)
+})
+
+test("cancelled bounded pools do not schedule into a restarted scan", async _ => {
+  ScanControl.start()
+  let started = ref(0)
+  let unblock = ref(() => ())
+  let gate = Promise.make((resolve, _) => unblock.contents = resolve)
+  let pending = AdapterUtil.mapBounded(Array.make(~length=24, 1), async _ => {
+    started.contents = started.contents + 1
+    await gate
+  })
+  await wait(1)
+  ScanControl.cancel()
+  ScanControl.start()
+  unblock.contents()
+  let results = await pending
+  equal(started.contents, 8)
+  equal(results->Array.length, 8)
+})

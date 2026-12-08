@@ -26,6 +26,7 @@ Usage:
 Keys:
   type search text    Filter by tool, title, cwd, id, or preview
   up/down             Move selection
+  home/end            Jump to first / last conversation
   tab                 Expand / collapse the preview panel
   ctrl-a              Cycle the agent filter (all -> one tool -> ...)
   ctrl-t              Toggle exact timestamp column

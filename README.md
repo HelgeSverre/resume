@@ -38,7 +38,8 @@ Type to search by tool, title, cwd, session id, or preview text.
 | type             | Filter by tool, title, cwd, id, or preview                   |
 | `↑` / `↓`        | Move selection                                               |
 | mouse wheel      | Scroll the session list                                      |
-| `PageUp/Down`    | Jump 10 rows                                                 |
+| `PageUp/Down`    | Jump a page of rows                                          |
+| `Home` / `End`   | Jump to the first / last available conversation              |
 | `Tab`            | Expand / collapse the preview panel                          |
 | `Ctrl+A`         | Cycle the agent filter (all → one tool → …)                  |
 | `Ctrl+T`         | Toggle an exact `yyyy-mm-dd hh:mm:ss` column                 |

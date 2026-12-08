@@ -22,7 +22,7 @@ let parsePoolFile = async path => {
   }
 }
 
-let collectPool = async (home, cache) =>
+let collectPool = async (~onSessions=_ => (), home, cache) =>
   await AdapterUtil.collectCachedSessions(
     ~root=NodePath.joinMany([home, "Library", "Application Support", "poolside", "acp"]),
     ~matches=path => path->String.endsWith(".json"),
@@ -30,5 +30,6 @@ let collectPool = async (home, cache) =>
     // v2 also removed filename fallbacks for malformed/missing session IDs.
     ~namespace="pool-acp-v3",
     ~parse=parsePoolFile,
+    ~onSessions,
     cache,
   )

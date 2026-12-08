@@ -1,3 +1,11 @@
+let resumeArgsForMode = mode =>
+  switch mode {
+  | Some("bypassPermissions") => Some(["--dangerously-skip-permissions"])
+  | Some(("acceptEdits" | "auto" | "dontAsk" | "plan" | "manual") as mode) =>
+    Some(["--permission-mode", mode])
+  | _ => None
+  }
+
 let parseClaudeFile = async path => {
   let id = ref(None)
   let generatedTitle = ref(None)
@@ -8,6 +16,7 @@ let parseClaudeFile = async path => {
   let preview = ref("")
   let firstCwd = ref(None)
   let lastMessageCwd = ref(None)
+  let permissionMode = ref(None)
 
   await JsonLines.forEach(path, json => {
     let timestamp = JsonUtil.msAt(json, ["timestamp"])
@@ -21,6 +30,11 @@ let parseClaudeFile = async path => {
       firstCwd.contents = JsonUtil.stringAt(json, ["cwd"])
     }
     switch JsonUtil.stringAt(json, ["type"]) {
+    | Some("permission-mode") =>
+      switch JsonUtil.stringAt(json, ["permissionMode"])->Option.flatMap(JsonUtil.nonEmpty) {
+      | Some(mode) => permissionMode.contents = Some(mode)
+      | None => ()
+      }
     | Some("custom-title") =>
       switch JsonUtil.stringAt(json, ["customTitle"])->Option.flatMap(JsonUtil.nonEmpty) {
       | Some(title) => customTitle.contents = Some(title)
@@ -33,6 +47,10 @@ let parseClaudeFile = async path => {
       promptTitle.contents =
         JsonUtil.stringAt(json, ["lastPrompt"])->Option.flatMap(JsonUtil.nonEmpty)
     | Some("user") | Some("assistant") =>
+      switch JsonUtil.stringAt(json, ["permissionMode"])->Option.flatMap(JsonUtil.nonEmpty) {
+      | Some(mode) => permissionMode.contents = Some(mode)
+      | None => ()
+      }
       let isMeta =
         json
         ->JSON.Decode.object
@@ -57,25 +75,41 @@ let parseClaudeFile = async path => {
     ->Option.orElse(generatedTitle.contents)
     ->Option.orElse(promptTitle.contents)
     ->Option.getOr("")
+  let cwd = lastMessageCwd.contents->Option.orElse(firstCwd.contents)
+  let title = JsonUtil.compact(Some(title == "" ? preview.contents : title), ~fallback=id)
 
-  {
-    Session.id,
-    tool: Claude,
-    title: JsonUtil.compact(Some(title == "" ? preview.contents : title), ~fallback=id),
-    messageCount: messageCount.contents,
-    updatedAtMs: updatedAtMs.contents,
-    cwd: lastMessageCwd.contents->Option.orElse(firstCwd.contents),
-    path,
-    preview: preview.contents,
+  switch resumeArgsForMode(permissionMode.contents) {
+  | Some(resumeArgs) => {
+      Session.id,
+      tool: Claude,
+      title,
+      messageCount: messageCount.contents,
+      updatedAtMs: updatedAtMs.contents,
+      cwd,
+      path,
+      preview: preview.contents,
+      resumeArgs,
+    }
+  | None => {
+      Session.id,
+      tool: Claude,
+      title,
+      messageCount: messageCount.contents,
+      updatedAtMs: updatedAtMs.contents,
+      cwd,
+      path,
+      preview: preview.contents,
+    }
   }
 }
 
-let collectClaude = async (home, cache) => {
+let collectClaude = async (~onSessions=_ => (), home, cache) => {
   await AdapterUtil.collectCachedSessions(
     ~root=NodePath.joinMany([home, ".claude", "projects"]),
     ~matches=path => path->String.endsWith(".jsonl") && !NodePath.hasSegment(path, "subagents"),
-    ~namespace="claude-session-v4",
+    ~namespace="claude-session-v5",
     ~parse=parseClaudeFile,
+    ~onSessions,
     cache,
   )
 }
