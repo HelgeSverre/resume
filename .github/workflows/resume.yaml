@@ -24,7 +24,7 @@ jobs:
     env:
       RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     permissions:
-      contents: read
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v7
@@ -61,3 +61,29 @@ jobs:
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           RELEASE_DIST_TAG: ${{ steps.release.outputs.dist-tag }}
         run: npm publish "$RUNNER_TEMP/helgesverre-resume-$RELEASE_VERSION.tgz" --access public --tag "$RELEASE_DIST_TAG"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          RELEASE_DIST_TAG: ${{ steps.release.outputs.dist-tag }}
+        run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "GitHub release $RELEASE_TAG already exists"
+            exit 0
+          fi
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          awk -v ver="## $RELEASE_VERSION" '
+            $0 == ver { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > "$NOTES_FILE"
+          ARGS=("$RELEASE_TAG" --title "$RELEASE_VERSION")
+          if [ "$RELEASE_DIST_TAG" = "next" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ -s "$NOTES_FILE" ]; then
+            ARGS+=(--notes-file "$NOTES_FILE")
+          else
+            ARGS+=(--generate-notes)
+          fi
+          gh release create "${ARGS[@]}"
