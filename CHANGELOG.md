@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- Add `Home` and `End` keys to jump to the first or last available conversation.
+- Stream file-based sessions newest-first in batches and keep the most recent conversation selected at the top until you navigate into the list.
+- Preserve Claude Code permission modes (`--dangerously-skip-permissions` / `--permission-mode <mode>`) and Codex non-default `--sandbox` / `--ask-for-approval` flags in copied and launched resume commands.
+- Harden async pool failure draining and per-scan cancellation signal handling.
+
 ## 1.1.1
 
 - Preserve Claude's current folder when a later message omits it, and keep its activity timestamp monotonic.
